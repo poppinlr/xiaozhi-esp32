@@ -54,6 +54,10 @@ private:
     bool IsNewVersionAvailable(const std::string& currentVersion, const std::string& newVersion);
     std::string GetActivationPayload();
     std::unique_ptr<Http> SetupHttp();
+
+    // 新增: 用于定时任务开始
+    std::string schedule_url_;
+    // 新增: 用于定时任务结束
 };
 
 #endif // _OTA_H

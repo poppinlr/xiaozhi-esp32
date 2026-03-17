@@ -66,6 +66,13 @@ Application::~Application() {
         esp_timer_stop(clock_timer_handle_);
         esp_timer_delete(clock_timer_handle_);
     }
+
+     if(schedule_clock_timer_handle_ != nullptr) {
+        esp_timer_stop(schedule_clock_timer_handle_);
+        esp_timer_delete(schedule_clock_timer_handle_);
+        schedule_clock_timer_handle_ = nullptr;
+    }
+
     vEventGroupDelete(event_group_);
 }
 
@@ -402,10 +409,14 @@ void Application::Start() {
     mcp_server.AddCommonTools();
     mcp_server.AddUserOnlyTools();
 
-    if (ota.HasMqttConfig()) {
-        protocol_ = std::make_unique<MqttProtocol>();
-    } else if (ota.HasWebsocketConfig()) {
-        protocol_ = std::make_unique<WebsocketProtocol>();
+    if (ota.HasMqttConfig() || ota.HasWebsocketConfig()) {
+        ESP_LOGI(TAG, "Protocol config found in OTA, mqtt: %d, websocket: %d", ota.HasMqttConfig(), ota.HasWebsocketConfig());
+        if (ota.HasMqttConfig()) {
+            InitializeAuxMqtt();
+        }
+        if (ota.HasWebsocketConfig()) {
+            protocol_ = std::make_unique<WebsocketProtocol>();
+        }
     } else {
         ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
         protocol_ = std::make_unique<MqttProtocol>();
@@ -595,6 +606,12 @@ void Application::MainEventLoop() {
             for (auto& task : tasks) {
                 task();
             }
+        }
+
+        if (bits & MAIN_EVENT_SCHEDULE_FUN) {
+            // If there is a schedule event, we don't care about the clock tick event, so skip it to avoid unnecessary CPU usage
+            ScheduleCallback();
+            continue;
         }
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
@@ -891,4 +908,222 @@ void Application::SetAecMode(AecMode mode) {
 
 void Application::PlaySound(const std::string_view& sound) {
     audio_service_.PlaySound(sound);
+}
+
+bool Application::InitializeAuxMqtt() {
+    if (aux_mqtt_ != nullptr) {
+        aux_mqtt_->Disconnect();
+        aux_mqtt_.reset();
+    }
+
+    Settings settings("mqtt", false);
+    auto endpoint = settings.GetString("endpoint");
+    auto client_id = settings.GetString("client_id");
+    auto username = settings.GetString("username");
+    auto password = settings.GetString("password");
+    int keepalive_interval = settings.GetInt("keepalive", 240);
+    auto publish_topic_ = settings.GetString("publish_topic");
+
+    if (endpoint.empty()) {
+        ESP_LOGW(TAG, "MQTT endpoint is not specified");
+        return false;
+    }
+
+    auto network = Board::GetInstance().GetNetwork();
+    aux_mqtt_ = network->CreateMqtt(0);
+    aux_mqtt_->SetKeepAlive(keepalive_interval);
+
+    aux_mqtt_->OnDisconnected([this]() {
+        // if (on_disconnected_ != nullptr) {
+        //     on_disconnected_();
+        // }
+        ESP_LOGI(TAG, "MQTT disconnected, schedule reconnect in %d seconds", MQTT_RECONNECT_INTERVAL_MS / 1000);
+        // esp_timer_start_once(reconnect_timer_, MQTT_RECONNECT_INTERVAL_MS * 1000);
+    });
+
+    aux_mqtt_->OnConnected([this]() {
+        // if (on_connected_ != nullptr) {
+        //     on_connected_();
+        // }
+        // esp_timer_stop(reconnect_timer_);
+         ESP_LOGI(TAG, "MQTT connected");
+    });
+
+    aux_mqtt_->OnMessage([this](const std::string& topic, const std::string& payload) {
+        ESP_LOGI(TAG, "Aux MQTT message (non-JSON) topic=%s playload=%s", topic.c_str(), payload.c_str());
+
+        // 解析topic 并创建定时任务
+        create_schedule_task_from_mqtt_topic(topic, payload);
+    });
+
+    ESP_LOGI(TAG, "Connecting to endpoint %s", endpoint.c_str());
+    std::string broker_address;
+    int broker_port = 8883;
+    size_t pos = endpoint.find(':');
+    if (pos != std::string::npos) {
+        broker_address = endpoint.substr(0, pos);
+        broker_port = std::stoi(endpoint.substr(pos + 1));
+    } else {
+        broker_address = endpoint;
+    }
+    if (!aux_mqtt_->Connect(broker_address, broker_port, client_id, username, password)) {
+        ESP_LOGE(TAG, "Failed to connect to endpoint");
+        // SetError(Lang::Strings::SERVER_NOT_CONNECTED);
+        return false;
+    }
+
+    ESP_LOGI(TAG, "Connected to endpoint");
+    return true;
+}
+
+void Application::create_schedule_task_from_mqtt_topic(const std::string& topic, const std::string& payload) {
+    cJSON* root = cJSON_Parse(payload.c_str());
+    if (root == NULL) {
+        ESP_LOGI(TAG, "Aux MQTT message (non-JSON) topic=%s len=%d", topic.c_str(), (int)payload.size());
+    } else {
+        cJSON* executeTimestamp = cJSON_GetObjectItem(root, "executeTimestamp");
+        if (cJSON_IsNumber(executeTimestamp)) {
+            _schedule_timestamp = executeTimestamp->valueint;
+        }
+        cJSON* message = cJSON_GetObjectItem(root, "taskMsg");
+        if (cJSON_IsString(message)) {
+            _schedule_msg = message->valuestring;
+        }
+        cJSON* id = cJSON_GetObjectItem(root, "scheduleTaskId");
+        if (cJSON_IsString(id)) {
+            _schedule_id = id->valuestring;
+        }
+        cJSON* schedule_type = cJSON_GetObjectItem(root, "type");
+        if (cJSON_IsNumber(schedule_type)) {
+            _schedule_type = schedule_type->valueint;
+        }
+    }
+    cJSON_Delete(root);
+    
+    if(_schedule_payload.empty()) {//还没有创建定时任务
+        if(payload.empty()) {
+            //没有新的定时任务,一般不会有这种情况
+        } else {
+            //有新的定时任务
+            ESP_LOGI(TAG, "---------------------------------------创建定时任务");
+            _schedule_payload = payload;
+            StopSchedule();//以防万一 
+            Schedule();
+        }
+    } else {//已经有了定时任务
+        if (payload.empty()) {
+            //删除定时任务
+            ESP_LOGI(TAG, "---------------------------------------删除定时任务");
+            _schedule_payload = "";
+            StopSchedule();
+        } else {
+            if(_schedule_payload == payload) {
+                //定时任务没有变化
+            } else {
+                //定时任务有变化
+                ESP_LOGI(TAG, "---------------------------------------更新定时任务");
+                _schedule_payload = payload;
+                StopSchedule();
+                Schedule();          
+            }
+        }
+    }
+}
+
+std::string Application::send_json_message() {
+    // 1. 创建 JSON 对象
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        ESP_LOGE(TAG, "Failed to create JSON object");
+        return ""; // 返回空字符串表示失败
+    }
+
+    // 2. 添加字段
+    cJSON_AddStringToObject(root, "session_id", "");
+    cJSON_AddStringToObject(root, "type", "schedule");
+    cJSON_AddStringToObject(root, "state", "start");
+    cJSON_AddStringToObject(root, "mode", "auto");
+    cJSON_AddStringToObject(root, "msg", _schedule_msg.c_str()); // 自动处理特殊字符
+    cJSON_AddNumberToObject(root, "schedule_type", _schedule_type); 
+
+    // 3. 生成 JSON 字符串
+    char *json_str = cJSON_PrintUnformatted(root); // 无格式化的紧凑 JSON
+    std::string message = json_str ? json_str : "";
+
+    // 4. 释放内存
+    cJSON_Delete(root);
+    if (json_str) free(json_str);
+
+    return message;
+}
+
+/**
+ * callback函数执行完毕后获取下一个task
+ * delay
+ * msg
+ * 
+ * 如果已经没有下一个task 删除定时器
+ * 如果有下一个task 生成新的定时器
+ */
+void Application::ScheduleCallback() {
+    // SetDeviceState(kDeviceStateIdle);
+    ESP_LOGI(TAG, "init state: %d", device_state_);
+    gpio_set_level(GPIO_NUM_46, 1);
+    // 判断通道是否打开, 打开直接发送消息
+    // 否则打开通道
+    if(!protocol_->IsAudioChannelOpened()) {
+        protocol_->OpenAudioChannel();
+        // ESP_LOGI(TAG, "通道已打开: %s", protocol_->IsAudioChannelOpened());
+    }
+    
+    std::string message = send_json_message();
+    
+    // std::string message = "{\"session_id\":\"\",\"type\":\"schedule\",\"state\":\"start\",\"mode\":\"auto\",\"msg\":\""+_schedule_msg+"\"}";
+    ESP_LOGI(TAG, "send msg: %s", message.c_str());
+
+    protocol_->SendText(message);    
+}
+
+void Application::StopSchedule() {
+    if (schedule_clock_timer_handle_) {
+        esp_timer_stop(schedule_clock_timer_handle_);
+        esp_timer_delete(schedule_clock_timer_handle_);
+        schedule_clock_timer_handle_ = nullptr;  // 重要：防止悬空指针
+    }
+}
+
+void Application::Schedule() {
+    // ESP_LOGI(TAG, "创建定时任务启动! 延时时间: %d 微秒", _schedule_delay);
+    esp_timer_create_args_t schedule_timer = {
+        .callback = [](void* arg) {   
+            Application* app = (Application*)arg;
+            // Offload to background task to avoid esp_timer stack overflow
+            xEventGroupSetBits(app->event_group_, MAIN_EVENT_SCHEDULE_FUN);
+        },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,  // 指定调度方法
+        .name = "schedule_timer",
+        .skip_unhandled_events = true,
+    };
+
+    ESP_LOGI(TAG, "创建定时器");
+    ESP_ERROR_CHECK(esp_timer_create(&schedule_timer, &schedule_clock_timer_handle_));
+        
+    
+    //计算_schedule_type(单位为秒) 到现在的时间
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    int64_t now_utc_us = (int64_t)tv.tv_sec * 1000000LL + tv.tv_usec;
+    int64_t execute_time = _schedule_timestamp * 1000000LL;
+    int64_t delay_until_execution = execute_time - now_utc_us;
+    ESP_LOGI(TAG, "current_time: %lld, execute_time: %lld, delay_until_execution: %lld",
+            (long long)now_utc_us, (long long)execute_time, (long long)delay_until_execution);
+    
+    esp_err_t err = esp_timer_start_once(schedule_clock_timer_handle_, delay_until_execution);
+    if(err == ESP_OK) {
+        // ESP_LOGI(TAG, "定时任务启动! 延时时间: %d 微秒", _schedule_delay);
+    } else {
+        esp_timer_delete(schedule_clock_timer_handle_);
+        schedule_clock_timer_handle_ = nullptr;
+    }
 }

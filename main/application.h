@@ -16,7 +16,6 @@
 #include "audio_service.h"
 #include "device_state_event.h"
 
-
 #define MAIN_EVENT_SCHEDULE (1 << 0)
 #define MAIN_EVENT_SEND_AUDIO (1 << 1)
 #define MAIN_EVENT_WAKE_WORD_DETECTED (1 << 2)
@@ -24,6 +23,7 @@
 #define MAIN_EVENT_ERROR (1 << 4)
 #define MAIN_EVENT_CHECK_NEW_VERSION_DONE (1 << 5)
 #define MAIN_EVENT_CLOCK_TICK (1 << 6)
+#define MAIN_EVENT_SCHEDULE_FUN (1 << 7)
 
 
 enum AecMode {
@@ -90,6 +90,25 @@ private:
     void CheckAssetsVersion();
     void ShowActivationCode(const std::string& code, const std::string& message);
     void SetListeningMode(ListeningMode mode);
+
+    // 新增: 用于定时任务 开始
+    // Independent MQTT client used only for subscribing server messages when WebSocket is main protocol
+    // Mqtt* aux_mqtt_ = nullptr;
+    // Mqtt* aux_mqtt_ = nullptr;
+    std::unique_ptr<Mqtt> aux_mqtt_; // 使用智能指针管理 MQTT 客户端的生命周期
+    esp_timer_handle_t schedule_clock_timer_handle_ = nullptr;
+    int64_t _schedule_timestamp = 0; // 用于判断任务时效性
+    std::string _schedule_msg;
+    std::string _schedule_id; // 用于判断任务唯一性
+    int _schedule_type;
+    std::string _schedule_payload;
+    void StopSchedule();
+    void Schedule();
+    void ScheduleCallback();
+    std::string send_json_message();
+    bool InitializeAuxMqtt();
+    void create_schedule_task_from_mqtt_topic(const std::string&, const std::string&);
+    // 新增: 用于定时任务 结束
 };
 
 

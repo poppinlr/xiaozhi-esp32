@@ -580,7 +580,10 @@ bool Esp32Camera::SetVFlip(bool enabled) {
  */
 std::string Esp32Camera::Explain(const std::string& question) {
     if (explain_url_.empty()) {
-        throw std::runtime_error("Image explain URL or token is not set");
+        explain_url_ = "https://robot.munger.top/mcp/vision/explain";
+
+        // explain_url_ = "http:///192.168.31.179/mcp/vision/explain";
+        // throw std::runtime_error("Image explain URL or token is not set");
     }
 
     // 创建局部的 JPEG 队列, 40 entries is about to store 512 * 40 = 20480 bytes of JPEG data

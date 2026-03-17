@@ -41,12 +41,14 @@ Ota::~Ota() {
 }
 
 std::string Ota::GetCheckVersionUrl() {
-    Settings settings("wifi", false);
-    std::string url = settings.GetString("ota_url");
-    if (url.empty()) {
-        url = CONFIG_OTA_URL;
-    }
-    return url;
+    // Settings settings("wifi", false);
+    // std::string url = settings.GetString("ota_url");
+    // if (url.empty()) {
+    //     url = CONFIG_OTA_URL;
+    // }
+    // return url;
+    return "https://robot.munger.top/api/client/ota";
+    // return "http://192.168.31.179:8080/api/client/ota";
 }
 
 std::unique_ptr<Http> Ota::SetupHttp() {
@@ -234,6 +236,15 @@ bool Ota::CheckVersion() {
         }
     } else {
         ESP_LOGW(TAG, "No firmware section found!");
+    }
+
+    cJSON *scheduleUrl = cJSON_GetObjectItem(root, "scheduleUrl");
+    if (cJSON_IsObject(scheduleUrl)) {
+        if (cJSON_IsString(scheduleUrl)) {
+            schedule_url_ = scheduleUrl->valuestring;
+        }
+    } else {
+        ESP_LOGW(TAG, "No fscheduleUrl found!");
     }
 
     cJSON_Delete(root);
