@@ -165,7 +165,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
     });
 
     websocket_->OnDisconnected([this]() {
-        gpio_set_level(GPIO_NUM_46, 0);
+        // gpio_set_level(GPIO_NUM_46, 0);
         ESP_LOGI(TAG, "Websocket disconnected");
         if (on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();

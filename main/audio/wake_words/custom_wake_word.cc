@@ -37,6 +37,9 @@ CustomWakeWord::~CustomWakeWord() {
 }
 
 void CustomWakeWord::ParseWakenetModelConfig() {
+    // 打印该方法是否执行
+    ESP_LOGI(TAG, "Parsing wakenet model config from index.json");
+    
     // Read index.json
     auto& assets = Assets::GetInstance();
     void* ptr = nullptr;
@@ -91,12 +94,16 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     if (models_list == nullptr) {
         language_ = "cn";
         models_ = esp_srmodel_init("model");
+        //打印加载到的模型信息
+        ESP_LOGI(TAG, "Received %d models from caller language_ cn", models_->num);
 #ifdef CONFIG_CUSTOM_WAKE_WORD
         threshold_ = CONFIG_CUSTOM_WAKE_WORD_THRESHOLD / 100.0f;
         commands_.push_back({CONFIG_CUSTOM_WAKE_WORD, CONFIG_CUSTOM_WAKE_WORD_DISPLAY, "wake"});
 #endif
     } else {
         models_ = models_list;
+        // 打印传入的模型信息
+        ESP_LOGI(TAG, "Received %d models from caller ParseWakenetModelConfig", models_->num);
         ParseWakenetModelConfig();
     }
 
@@ -117,12 +124,15 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
         return false;
     }
 
+    ESP_LOGI(TAG, "Initializing multinet with model: %s, threshold: %.2f", mn_name_, threshold_);
     multinet_ = esp_mn_handle_from_name(mn_name_);
     multinet_model_data_ = multinet_->create(mn_name_, duration_);
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
     esp_mn_commands_clear();
+    ESP_LOGI(TAG, "Adding %d custom commands to multinet", (int)commands_.size());
     for (int i = 0; i < commands_.size(); i++) {
         esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        ESP_LOGI(TAG, "  Command [%d]: %s (display: %s, action: %s)", i+1, commands_[i].command.c_str(), commands_[i].text.c_str(), commands_[i].action.c_str());
     }
     esp_mn_commands_update();
     
@@ -135,16 +145,23 @@ void CustomWakeWord::OnWakeWordDetected(std::function<void(const std::string& wa
 }
 
 void CustomWakeWord::Start() {
+    ESP_LOGI(TAG, "Starting custom wake word detection engine");
     running_ = true;
 }
 
 void CustomWakeWord::Stop() {
+    ESP_LOGI(TAG, "Stopping custom wake word detection engine");
     running_ = false;
 }
 
 void CustomWakeWord::Feed(const std::vector<int16_t>& data) {
     if (multinet_model_data_ == nullptr || !running_) {
         return;
+    }
+
+    static int feed_count = 0;
+    if (feed_count++ % 100 == 0) {
+        ESP_LOGD(TAG, "Feeding audio data to multinet, size: %d", (int)data.size());
     }
 
     esp_mn_state_t mn_state;

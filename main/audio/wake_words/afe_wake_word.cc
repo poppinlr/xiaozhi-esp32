@@ -64,6 +64,7 @@ bool AfeWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
         }
     }
 
+    // 根据麦克风数量设置输入格式
     std::string input_format;
     for (int i = 0; i < codec_->input_channels() - ref_num; i++) {
         input_format.push_back('M');
@@ -71,6 +72,8 @@ bool AfeWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     for (int i = 0; i < ref_num; i++) {
         input_format.push_back('R');
     }
+    // 打印input format
+    ESP_LOGI(TAG, "Input format: %s", input_format.c_str());
     afe_config_t* afe_config = afe_config_init(input_format.c_str(), models_, AFE_TYPE_SR, AFE_MODE_HIGH_PERF);
     afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_SR_HIGH_PERF;
@@ -126,20 +129,27 @@ void AfeWakeWord::AudioDetectionTask() {
         feed_size, fetch_size);
 
     while (true) {
+        // 1️⃣ 等待"开始检测"信号
         xEventGroupWaitBits(event_group_, DETECTION_RUNNING_EVENT, pdFALSE, pdTRUE, portMAX_DELAY);
 
+        // 2️⃣ 从 AFE 获取处理后的音频数据
         auto res = afe_iface_->fetch_with_delay(afe_data_, portMAX_DELAY);
         if (res == nullptr || res->ret_value == ESP_FAIL) {
             continue;;
         }
 
+        // 3️⃣ 存储音频数据（用于后续的声纹识别）
         // Store the wake word data for voice recognition, like who is speaking
         StoreWakeWordData(res->data, res->data_size / sizeof(int16_t));
 
+        // 4️⃣ 检查是否检测到唤醒词
         if (res->wakeup_state == WAKENET_DETECTED) {
-            Stop();
+            Stop(); // 停止检测（防止连续触发）
+
+            // 记录是哪个唤醒词被触发了
             last_detected_wake_word_ = wake_words_[res->wakenet_model_index - 1];
 
+            
             if (wake_word_detected_callback_) {
                 wake_word_detected_callback_(last_detected_wake_word_);
             }

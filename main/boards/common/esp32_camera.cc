@@ -140,6 +140,10 @@ Esp32Camera::Esp32Camera(const esp_video_init_config_t& config) {
     setformat.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     setformat.fmt.pix.width = format.fmt.pix.width;
     setformat.fmt.pix.height = format.fmt.pix.height;
+    //打印摄像头支持的格式，并选择一个优先级最高的格式
+    ESP_LOGD(TAG, "Enumerating supported pixel formats:");
+    ESP_LOGD(TAG, "VIDIOC_ENUM_FMT: pixelformat=0x%08lx, description=%s", format.fmt.pix.pixelformat,
+             format.fmt.pix.field);
 
     struct v4l2_fmtdesc fmtdesc = {};
     fmtdesc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -401,6 +405,7 @@ bool Esp32Camera::Capture() {
         }
     }
 
+    return true;
     // 显示预览图片
     auto display = dynamic_cast<LvglDisplay*>(Board::GetInstance().GetDisplay());
     if (display != nullptr) {

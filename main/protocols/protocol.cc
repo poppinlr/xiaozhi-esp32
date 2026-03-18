@@ -25,10 +25,12 @@ void Protocol::OnNetworkError(std::function<void(const std::string& message)> ca
 }
 
 void Protocol::OnConnected(std::function<void()> callback) {
+    gpio_set_level(GPIO_NUM_46, 1);
     on_connected_ = callback;
 }
 
 void Protocol::OnDisconnected(std::function<void()> callback) {
+    gpio_set_level(GPIO_NUM_46, 0);
     on_disconnected_ = callback;
 }
 

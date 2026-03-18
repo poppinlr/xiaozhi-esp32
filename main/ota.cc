@@ -48,6 +48,7 @@ std::string Ota::GetCheckVersionUrl() {
     // }
     // return url;
     return "https://robot.munger.top/api/client/ota";
+    // return "https://api.tenclass.net/xiaozhi/ota/";
     // return "http://192.168.31.179:8080/api/client/ota";
 }
 
